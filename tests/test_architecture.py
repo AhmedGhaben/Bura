@@ -15,6 +15,7 @@ class ArchitectureTests(unittest.TestCase):
             "import bura.cards, bura.deck, bura.rules, bura.dealing\n"
             "import bura.actions, bura.game, bura.view, bura.match\n"
             "import bura.presentation, bura.log_config\n"
+            "import bura.bots, bura.opponents, bura.stats, bura.replay\n"
             "print('pygame' in sys.modules)\n"
         )
         env: dict[str, str] = {**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}
