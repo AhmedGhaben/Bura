@@ -7,7 +7,7 @@ The separate shared **Durak competition bot** is intentionally outside the scope
 ## Features
 
 - **Local Player vs Player** on one shared screen with hand-over privacy screens.
-- **Easy bot**: random legal play, while avoiding knowingly false 31-point claims.
+- **Easy bot**: random legal play with beginner-like claim timing: it can rarely miscount at 29–30 points and may hesitate after reaching 31.
 - **Medium bot**: Bura-specific heuristics for trump conservation, cheap winning responses, card value, and multi-card pressure.
 - **Hard bot**: card counting plus imperfect-information Monte Carlo rollouts. It samples plausible hidden hands/stocks from cards the player has not seen and evaluates the legal moves without reading the real opponent hand.
 - **AI opponent**: Groq LLM integration using `openai/gpt-oss-20b`. The game engine enumerates legal moves and the LLM may only return a structured `move_id`. API/network/model failures automatically fall back to the Medium bot.
@@ -88,7 +88,7 @@ The first player to win **3 hands** wins the match.
 
 ## Easy: Random
 
-Easy chooses randomly among legal card-play actions. It still follows every rule and does not knowingly make a false 31-point claim.
+Easy chooses randomly among legal card-play actions. Its claim timing is intentionally imperfect: 29 points = 3%, 30 = 8%, 31–33 = 45%, 34–35 = 75%, and 36+ = 100%. It never claims below 29 points.
 
 Purpose: a simple baseline.
 

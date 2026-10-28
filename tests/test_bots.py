@@ -72,6 +72,79 @@ class BotTests(unittest.TestCase):
             action = bot.choose_action(view, deal.legal_actions(Seat.TWO))
             self.assertIsInstance(action, Claim)
 
+    def test_easy_claim_probability_matches_the_difficulty_curve(self) -> None:
+        self.assertEqual(RandomBot.claim_probability(28), 0.0)
+        self.assertEqual(RandomBot.claim_probability(29), 0.03)
+        self.assertEqual(RandomBot.claim_probability(30), 0.08)
+        self.assertEqual(RandomBot.claim_probability(31), 0.45)
+        self.assertEqual(RandomBot.claim_probability(33), 0.45)
+        self.assertEqual(RandomBot.claim_probability(34), 0.75)
+        self.assertEqual(RandomBot.claim_probability(35), 0.75)
+        self.assertEqual(RandomBot.claim_probability(36), 1.0)
+
+    def test_easy_can_miscount_at_29_but_usually_does_not_claim(self) -> None:
+        deal = scripted_deal(("6C", "7D", "8H"), ("KH", "QH", "6D"), ())
+        view = view_for(deal, Seat.TWO)
+        trick = TrickResult(
+            lead=cs("AH", "AS"),
+            response=cs("KH", "QH"),
+            responder_wins=False,
+            pairs=(),
+        )
+        self.assertEqual(trick.points, 29)
+        legal = deal.legal_actions(Seat.TWO)
+
+        bot = RandomBot(Random(1))
+        bot.on_deal_started(view)
+        bot.on_trick_finished(trick, Seat.TWO)
+        with mock.patch.object(bot._rng, "random", return_value=0.02):
+            self.assertIsInstance(bot.choose_action(view, legal), Claim)
+        with mock.patch.object(bot._rng, "random", return_value=0.04):
+            self.assertNotIsInstance(bot.choose_action(view, legal), Claim)
+
+    def test_easy_can_miscount_at_30_with_an_eight_percent_chance(self) -> None:
+        deal = scripted_deal(("6C", "7D", "8H"), ("KH", "QH", "6D"), ())
+        view = view_for(deal, Seat.TWO)
+        trick = TrickResult(
+            lead=cs("AH", "AS"),
+            response=cs("KH", "KS"),
+            responder_wins=False,
+            pairs=(),
+        )
+        self.assertEqual(trick.points, 30)
+        legal = deal.legal_actions(Seat.TWO)
+
+        bot = RandomBot(Random(1))
+        bot.on_deal_started(view)
+        bot.on_trick_finished(trick, Seat.TWO)
+        with mock.patch.object(bot._rng, "random", return_value=0.07):
+            self.assertIsInstance(bot.choose_action(view, legal), Claim)
+        with mock.patch.object(bot._rng, "random", return_value=0.09):
+            self.assertNotIsInstance(bot.choose_action(view, legal), Claim)
+
+    def test_easy_may_hesitate_at_31_while_medium_claims_immediately(self) -> None:
+        deal = scripted_deal(("6C", "7D", "8H"), ("KH", "QH", "6D"), ())
+        view = view_for(deal, Seat.TWO)
+        trick = TrickResult(
+            lead=cs("AH", "AS", "KH"),
+            response=cs("QH", "JH", "6C"),
+            responder_wins=False,
+            pairs=(),
+        )
+        self.assertEqual(trick.points, 31)
+        legal = deal.legal_actions(Seat.TWO)
+
+        easy = RandomBot(Random(1))
+        easy.on_deal_started(view)
+        easy.on_trick_finished(trick, Seat.TWO)
+        with mock.patch.object(easy._rng, "random", return_value=0.50):
+            self.assertNotIsInstance(easy.choose_action(view, legal), Claim)
+
+        medium = HeuristicBot(Random(1))
+        medium.on_deal_started(view)
+        medium.on_trick_finished(trick, Seat.TWO)
+        self.assertIsInstance(medium.choose_action(view, legal), Claim)
+
     def test_medium_uses_a_winning_response_when_one_is_available(self) -> None:
         deal = scripted_deal(("AH", "6C", "7D"), ("KH", "QD", "6D"), ())
         deal.apply(Seat.TWO, Lead(cs("KH")))
