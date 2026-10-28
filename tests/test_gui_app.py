@@ -1,8 +1,11 @@
 """Playing the whole application by clicking, without a visible window."""
 
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from random import Random
+from unittest import mock
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
@@ -15,7 +18,10 @@ from bura.dealing import Seat  # noqa: E402
 from bura.game import Deal, Phase  # noqa: E402
 from bura.gui.app import BuraApp, Screen  # noqa: E402
 from bura.match import Match  # noqa: E402
+from bura.opponents import OpponentMode  # noqa: E402
 from bura.presentation import sort_hand  # noqa: E402
+from bura.replay import ReplayRecord, ReplayStore  # noqa: E402
+from bura.stats import GameStats, StatsStore  # noqa: E402
 
 
 def press(app: BuraApp, key: str) -> None:
@@ -166,7 +172,7 @@ class AppFlowTests(unittest.TestCase):
         self.assertEqual({b.key for b in app.buttons()}, {"claim_yes", "claim_no"})
         press(app, "claim_no")
         self.assertIs(app.kind, Screen.PLAY)
-        self.assertEqual({b.key for b in app.buttons()}, {"play", "claim"})
+        self.assertEqual({b.key for b in app.buttons()}, {"play", "claim", "hint"})
 
     def test_a_false_claim_ends_the_hand_and_scores(self) -> None:
         app: BuraApp = start_match(3)
@@ -196,6 +202,78 @@ class AppFlowTests(unittest.TestCase):
             assert match is not None
             self.assertTrue(match.is_over)
             self.assertEqual(max(match.scores), match.target)
+            press(app, "menu")
+            self.assertIs(app.kind, Screen.MENU)
+
+    def test_easy_bot_mode_skips_player_two_handoff(self) -> None:
+        app = BuraApp(Random(5))
+        press(app, "easy")
+
+        self.assertEqual(app.opponent_mode.value, "easy")
+        self.assertIn(app.kind, (Screen.PLAY, Screen.TRICK, Screen.HAND_RESULT))
+        if app.kind in (Screen.PLAY, Screen.TRICK):
+            self.assertIs(app.viewer, Seat.ONE)
+
+    def test_hint_button_produces_a_monte_carlo_recommendation(self) -> None:
+        app = BuraApp(Random(5))
+        press(app, "easy")
+        if app.kind is not Screen.PLAY:
+            self.skipTest("seed unexpectedly ended immediately")
+
+        press(app, "hint")
+
+        self.assertTrue(app.hint_message.startswith("Hint:"))
+        app.draw()
+
+    def test_ai_mode_works_without_a_key_by_falling_back_to_medium(self) -> None:
+        with mock.patch.dict(os.environ, {"GROQ_API_KEY": ""}, clear=False):
+            for seed in range(1, 30):
+                app = BuraApp(Random(seed))
+                press(app, "ai")
+                if app.kind is Screen.PLAY:
+                    self.assertIs(app.opponent_mode, OpponentMode.AI)
+                    self.assertIn("fallback", app.bot_status.lower())
+                    return
+        self.fail("no playable AI opening found")
+
+    def test_external_bot_can_be_loaded_from_environment(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {"BURA_EXTERNAL_BOT": "examples.external_bot:ExampleExternalBot"},
+            clear=False,
+        ):
+            app = BuraApp(Random(5))
+            press(app, "external")
+
+        self.assertIs(app.opponent_mode, OpponentMode.EXTERNAL)
+        self.assertIn(app.kind, (Screen.PLAY, Screen.TRICK, Screen.HAND_RESULT))
+
+    def test_statistics_screen_loads_saved_history_and_draws(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "stats.json"
+            stats = GameStats()
+            stats.record(OpponentMode.HARD, Seat.ONE, scores=(3, 1))
+            StatsStore(path).save(stats)
+
+            app = BuraApp(Random(1), stats_path=path)
+            press(app, "stats")
+            self.assertIs(app.kind, Screen.STATS)
+            app.draw()
+            press(app, "menu")
+            self.assertIs(app.kind, Screen.MENU)
+
+    def test_saved_replay_can_be_opened_and_drawn(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            path = Path(temp_dir) / "replay.json"
+            match = Match(Seat.ONE, rng=Random(1))
+            replay = ReplayRecord("local")
+            replay.capture(match, None, "Hand dealt")
+            ReplayStore(path).save(replay)
+
+            app = BuraApp(Random(1), replay_path=path)
+            press(app, "replay")
+            self.assertIs(app.kind, Screen.REPLAY)
+            app.draw()
             press(app, "menu")
             self.assertIs(app.kind, Screen.MENU)
 

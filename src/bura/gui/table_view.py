@@ -84,6 +84,8 @@ class TableRenderer:
         selected: Collection[Card] = (),
         message: str = "",
         trick: TrickResult | None = None,
+        player_one_name: str | None = None,
+        player_two_name: str | None = None,
     ) -> None:
         """Draw everything the player may see.
 
@@ -98,14 +100,18 @@ class TableRenderer:
         pygame.draw.rect(screen, GOLD, panel, 3, border_radius=28)
 
         self._text(f"BURA   Hand {deal_number}   First to {target}", (CENTER_X, 52), self._fonts.title)
+        one_name: str = player_one_name or seat_name(Seat.ONE)
+        two_name: str = player_two_name or seat_name(Seat.TWO)
         self._text(
-            f"{seat_name(Seat.ONE)}: {scores[0]}      {seat_name(Seat.TWO)}: {scores[1]}",
+            f"{one_name}: {scores[0]}      {two_name}: {scores[1]}",
             (CENTER_X, 90),
             self._fonts.label,
             GOLD,
         )
 
-        self._draw_opponent(view)
+        self._draw_opponent(
+            view, two_name if view.seat is Seat.ONE else one_name
+        )
         self._draw_stock_and_trump(view)
         self._draw_piles(view)
         self._draw_rows(view, trick)
@@ -113,11 +119,10 @@ class TableRenderer:
         if message:
             self._text(message, (CENTER_X, 462), self._fonts.small, MUTED)
 
-    def _draw_opponent(self, view: PlayerView) -> None:
-        opponent: Seat = view.seat.other
+    def _draw_opponent(self, view: PlayerView, opponent_name: str) -> None:
         count: int = view.opponent_hand_size
         noun: str = "card" if count == 1 else "cards"
-        self._text(f"{seat_name(opponent)}: {count} {noun}", (CENTER_X, 124), self._fonts.small)
+        self._text(f"{opponent_name}: {count} {noun}", (CENTER_X, 124), self._fonts.small)
         for rect in centered_row(count, CARD_SIZE, CENTER_X, OPPONENT_Y + 6, HAND_GAP):
             draw_card_back(self._screen, rect)
 

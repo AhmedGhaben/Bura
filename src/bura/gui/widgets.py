@@ -64,30 +64,30 @@ def draw_suit(
     x, y = center
     s: float = float(size)
 
-    def circle(dx: float, dy: float, r: float) -> None:
+    def _circle(dx: float, dy: float, r: float) -> None:
         pygame.draw.circle(surface, ink, (round(x + dx * s), round(y + dy * s)), round(r * s))
 
-    def polygon(points: list[tuple[float, float]]) -> None:
+    def _polygon(points: list[tuple[float, float]]) -> None:
         pygame.draw.polygon(
             surface, ink, [(round(x + px * s), round(y + py * s)) for px, py in points]
         )
 
     if suit is Suit.DIAMONDS:
-        polygon([(0, -1.0), (0.7, 0), (0, 1.0), (-0.7, 0)])
+        _polygon([(0, -1.0), (0.7, 0), (0, 1.0), (-0.7, 0)])
     elif suit is Suit.HEARTS:
-        circle(-0.5, -0.4, 0.52)
-        circle(0.5, -0.4, 0.52)
-        polygon([(-0.99, -0.2), (0.99, -0.2), (0, 1.0)])
+        _circle(-0.5, -0.4, 0.52)
+        _circle(0.5, -0.4, 0.52)
+        _polygon([(-0.99, -0.2), (0.99, -0.2), (0, 1.0)])
     elif suit is Suit.SPADES:
-        circle(-0.5, 0.2, 0.52)
-        circle(0.5, 0.2, 0.52)
-        polygon([(-0.99, 0.0), (0.99, 0.0), (0, -1.0)])
-        polygon([(0, 0.2), (-0.38, 1.0), (0.38, 1.0)])
+        _circle(-0.5, 0.2, 0.52)
+        _circle(0.5, 0.2, 0.52)
+        _polygon([(-0.99, 0.0), (0.99, 0.0), (0, -1.0)])
+        _polygon([(0, 0.2), (-0.38, 1.0), (0.38, 1.0)])
     else:
-        circle(0, -0.5, 0.46)
-        circle(-0.55, 0.25, 0.46)
-        circle(0.55, 0.25, 0.46)
-        polygon([(0, 0), (-0.38, 1.0), (0.38, 1.0)])
+        _circle(0, -0.5, 0.46)
+        _circle(-0.55, 0.25, 0.46)
+        _circle(0.55, 0.25, 0.46)
+        _polygon([(0, 0), (-0.38, 1.0), (0.38, 1.0)])
 
 
 def draw_card_face(
