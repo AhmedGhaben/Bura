@@ -99,11 +99,31 @@ class AppFlowTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         pygame.init()
 
-    def test_the_menu_starts_a_match_and_quit_quits(self) -> None:
+    def test_the_menu_is_simple_and_quit_quits(self) -> None:
         app: BuraApp = BuraApp(Random(1))
         self.assertIs(app.kind, Screen.MENU)
+        self.assertEqual(
+            {button.key for button in app.buttons()},
+            {"new_game", "bot_menu", "stats", "replay", "quit", "info"},
+        )
         press(app, "quit")
         self.assertTrue(app.wants_quit)
+
+    def test_bot_menu_separates_difficulty_selection_from_main_menu(self) -> None:
+        app = BuraApp(Random(1))
+        press(app, "bot_menu")
+        self.assertIs(app.kind, Screen.BOT_SELECT)
+        self.assertTrue({"easy", "medium", "hard", "ai"}.issubset({b.key for b in app.buttons()}))
+        press(app, "bot_back")
+        self.assertIs(app.kind, Screen.MENU)
+
+    def test_info_button_opens_and_closes_short_rules(self) -> None:
+        app = BuraApp(Random(1))
+        press(app, "info")
+        self.assertEqual({button.key for button in app.buttons()}, {"rules_close"})
+        app.draw()
+        press(app, "rules_close")
+        self.assertIs(app.kind, Screen.MENU)
 
     def test_a_new_match_starts_with_a_hand_over_screen(self) -> None:
         app: BuraApp = start_match(1)
@@ -163,16 +183,24 @@ class AppFlowTests(unittest.TestCase):
         press(app, "continue")
         self.assertIn(app.kind, (Screen.PLAY, Screen.HANDOFF, Screen.HAND_RESULT))
 
+    def test_gameplay_has_a_back_to_menu_button(self) -> None:
+        app: BuraApp = start_match(4)
+        press(app, "ready")
+        self.assertIs(app.kind, Screen.PLAY)
+        press(app, "menu")
+        self.assertIs(app.kind, Screen.MENU)
+        self.assertIsNone(app.viewer)
+
     def test_claiming_asks_first_and_can_be_cancelled(self) -> None:
         app: BuraApp = start_match(3)
         press(app, "ready")
 
         press(app, "claim")
         app.draw()
-        self.assertEqual({b.key for b in app.buttons()}, {"claim_yes", "claim_no"})
+        self.assertEqual({b.key for b in app.buttons()}, {"menu", "claim_yes", "claim_no"})
         press(app, "claim_no")
         self.assertIs(app.kind, Screen.PLAY)
-        self.assertEqual({b.key for b in app.buttons()}, {"play", "claim", "hint"})
+        self.assertEqual({b.key for b in app.buttons()}, {"menu", "play", "claim", "hint"})
 
     def test_a_false_claim_ends_the_hand_and_scores(self) -> None:
         app: BuraApp = start_match(3)
@@ -207,6 +235,7 @@ class AppFlowTests(unittest.TestCase):
 
     def test_easy_bot_mode_skips_player_two_handoff(self) -> None:
         app = BuraApp(Random(5))
+        press(app, "bot_menu")
         press(app, "easy")
 
         self.assertEqual(app.opponent_mode.value, "easy")
@@ -216,6 +245,7 @@ class AppFlowTests(unittest.TestCase):
 
     def test_hint_button_produces_a_monte_carlo_recommendation(self) -> None:
         app = BuraApp(Random(5))
+        press(app, "bot_menu")
         press(app, "easy")
         if app.kind is not Screen.PLAY:
             self.skipTest("seed unexpectedly ended immediately")
@@ -229,24 +259,13 @@ class AppFlowTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"GROQ_API_KEY": ""}, clear=False):
             for seed in range(1, 30):
                 app = BuraApp(Random(seed))
+                press(app, "bot_menu")
                 press(app, "ai")
                 if app.kind is Screen.PLAY:
                     self.assertIs(app.opponent_mode, OpponentMode.AI)
                     self.assertIn("fallback", app.bot_status.lower())
                     return
         self.fail("no playable AI opening found")
-
-    def test_external_bot_can_be_loaded_from_environment(self) -> None:
-        with mock.patch.dict(
-            os.environ,
-            {"BURA_EXTERNAL_BOT": "examples.external_bot:ExampleExternalBot"},
-            clear=False,
-        ):
-            app = BuraApp(Random(5))
-            press(app, "external")
-
-        self.assertIs(app.opponent_mode, OpponentMode.EXTERNAL)
-        self.assertIn(app.kind, (Screen.PLAY, Screen.TRICK, Screen.HAND_RESULT))
 
     def test_statistics_screen_loads_saved_history_and_draws(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

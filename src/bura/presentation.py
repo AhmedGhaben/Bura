@@ -41,10 +41,10 @@ def selection_hint(view: PlayerView) -> str:
     """Return one line telling the player what to do now."""
 
     if view.phase is Phase.LEAD:
-        return "Your lead: pick 1 to 3 cards of the same suit, then press Play."
+        return "Your turn: choose 1 to 3 cards of the same suit, then press Play."
     count: int = len(view.table_lead)
     noun: str = "card" if count == 1 else "cards"
-    return f"Your answer: pick {count} {noun} (any suits), then press Play."
+    return f"Opponent played {count} {noun}. Choose {count} {noun}, then press Play."
 
 
 def result_lines(result: DealResult) -> list[str]:

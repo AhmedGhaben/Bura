@@ -1,6 +1,6 @@
 # Bura Card Game
 
-A Python 3.14 card-game project for the **Python Development Practice** course. It implements two-player Bura with a Pygame interface, local PvP, three algorithmic bot difficulties, an optional external-LLM opponent, external bot loading, statistics, saved replays, move hints, automated tests, and GitHub Actions CI.
+A Python 3.14 card-game project for the **Python Development Practice** course. It implements two-player Bura with a Pygame interface, local PvP, three algorithmic bot difficulties, an optional Groq LLM opponent, statistics, saved replays, move hints, automated tests, and GitHub Actions CI.
 
 The separate shared **Durak competition bot** is intentionally outside the scope of this repository section.
 
@@ -11,7 +11,6 @@ The separate shared **Durak competition bot** is intentionally outside the scope
 - **Medium bot**: Bura-specific heuristics for trump conservation, cheap winning responses, card value, and multi-card pressure.
 - **Hard bot**: card counting plus imperfect-information Monte Carlo rollouts. It samples plausible hidden hands/stocks from cards the player has not seen and evaluates the legal moves without reading the real opponent hand.
 - **AI opponent**: Groq LLM integration using `openai/gpt-oss-20b`. The game engine enumerates legal moves and the LLM may only return a structured `move_id`. API/network/model failures automatically fall back to the Medium bot.
-- **External bot API**: load another implementation with `BURA_EXTERNAL_BOT=package.module:ClassName`.
 - **Move hints**: the Hard bot can recommend a move for the current human position.
 - **Statistics**: match totals, per-difficulty win rates, a small graph, and recent match history.
 - **Replay system**: the latest completed match is saved to JSON and can be stepped through from the menu.
@@ -220,49 +219,6 @@ If no key is configured, **AI mode still works as a game mode**, but AI decision
 
 ---
 
-# External bot API
-
-The application can import another Bura bot through the same public structural interface used by the built-in bots.
-
-A third-party class must provide:
-
-```python
-name: str
-
-on_deal_started(view: PlayerView) -> None
-on_trick_finished(trick: TrickResult, winner: Seat) -> None
-choose_action(view: PlayerView, legal_actions: Sequence[Action]) -> Action
-```
-
-`choose_action` must return one of the actions provided in `legal_actions`.
-
-A working example is included at:
-
-```text
-examples/external_bot.py
-```
-
-Run it with:
-
-### PowerShell
-
-```powershell
-$env:BURA_EXTERNAL_BOT="examples.external_bot:ExampleExternalBot"
-python -m bura
-```
-
-### macOS / Linux
-
-```bash
-export BURA_EXTERNAL_BOT="examples.external_bot:ExampleExternalBot"
-python -m bura
-```
-
-Then choose **External bot** from the menu.
-
-More details: [`docs/BOT_API.md`](docs/BOT_API.md).
-
----
 
 # How to play
 
@@ -279,7 +235,6 @@ Choose one of:
 - Medium bot
 - Hard bot
 - AI opponent
-- External bot
 
 During play:
 
@@ -339,8 +294,7 @@ src/bura/
 │   ├── random_bot.py       Easy
 │   ├── heuristic_bot.py    Medium
 │   ├── monte_carlo_bot.py  Hard
-│   ├── llm_bot.py          Groq AI + fallback
-│   └── external.py         third-party bot loader
+│   └── llm_bot.py          Groq AI + fallback
 │
 └── gui/
     ├── app.py              application/controller flow
@@ -348,8 +302,6 @@ src/bura/
     └── widgets.py          Pygame drawing helpers
 
 tests/                      automated tests
-examples/                   external bot example
-docs/BOT_API.md             external bot API documentation
 .github/workflows/tests.yml  CI
 ```
 
@@ -359,7 +311,7 @@ The central design rule is:
 
 > The engine owns the rules and hidden state. Bots receive a `PlayerView` and a list of legal actions, never the internal `Deal` object.
 
-This prevents Easy, Medium, Hard, AI, and external bots from reading the real opponent hand.
+This prevents Easy, Medium, Hard, and AI bots from reading the real opponent hand.
 
 The Hard bot samples hidden information rather than cheating.
 
@@ -394,7 +346,6 @@ The project includes tests for:
 - Pygame rendering and click flow,
 - Easy / Medium / Hard bots,
 - LLM structured-move behavior and fallback,
-- external bot loading,
 - statistics persistence,
 - replay persistence,
 - architectural separation.
@@ -440,8 +391,7 @@ The Bura application now implements the Bura-side requirements/features for:
 - graphical interface,
 - local PvP,
 - algorithmic opponent,
-- selectable external-LLM opponent,
-- common external-bot API,
+- selectable Groq LLM opponent,
 - typed modular architecture,
 - logging,
 - pytest + coverage,

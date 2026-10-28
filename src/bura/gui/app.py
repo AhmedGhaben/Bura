@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from enum import Enum
 from pathlib import Path
 from random import Random
@@ -11,14 +10,7 @@ from random import Random
 import pygame
 
 from bura.actions import Action, Claim, Lead, Respond
-from bura.bots import (
-    Bot,
-    ExternalBotError,
-    LLMBot,
-    MonteCarloBot,
-    action_label,
-    load_external_bot,
-)
+from bura.bots import Bot, LLMBot, MonteCarloBot, action_label
 from bura.cards import Card
 from bura.dealing import Seat
 from bura.game import Deal, Phase
@@ -55,6 +47,7 @@ class Screen(Enum):
     """Which screen the application is showing."""
 
     MENU = "menu"
+    BOT_SELECT = "bot select"
     HANDOFF = "handoff"
     PLAY = "play"
     TRICK = "trick"
@@ -68,6 +61,18 @@ def wide_button(key: str, label: str, y: int, *, enabled: bool = True) -> Button
     """Return a centred button of the standard menu size."""
 
     return Button(key, label, pygame.Rect(CENTER_X - 170, y, 340, 52), enabled)
+
+
+def corner_menu_button() -> Button:
+    """Return the compact in-game button that abandons play for the menu."""
+
+    return Button("menu", "Menu", pygame.Rect(46, 46, 104, 38))
+
+
+def info_button() -> Button:
+    """Return the circular rules/info button used by menu screens."""
+
+    return Button("info", "i", pygame.Rect(866, 48, 42, 42), circular=True)
 
 
 class BuraApp:
@@ -102,8 +107,10 @@ class BuraApp:
         self._selected: set[Card] = set()
         self._confirm_claim: bool = False
         self._trick: TrickResult | None = None
+        self._trick_leader: Seat | None = None
         self._trick_winner: Seat | None = None
         self._quit: bool = False
+        self._show_rules: bool = False
 
         self._mode: OpponentMode = OpponentMode.LOCAL
         self._bot: Bot | None = None
@@ -200,17 +207,25 @@ class BuraApp:
     def buttons(self) -> list[Button]:
         """Return the buttons of the current screen."""
 
+        if self._show_rules:
+            return [wide_button("rules_close", "Got it", 518)]
         if self._kind is Screen.MENU:
             return [
-                wide_button("new_game", "Local 2-player", 152),
-                wide_button("easy", "Easy bot · Random", 204),
-                wide_button("medium", "Medium bot · Strategic", 256),
-                wide_button("hard", "Hard bot · Card Counter", 308),
-                wide_button("ai", "AI opponent · Groq LLM", 360),
-                wide_button("external", "External bot", 412),
-                wide_button("stats", "Statistics & history", 464),
-                wide_button("replay", "Replay last match", 516),
-                wide_button("quit", "Quit", 568),
+                wide_button("new_game", "Play PvP", 214),
+                wide_button("bot_menu", "Play vs Bot", 282),
+                wide_button("stats", "Statistics", 382),
+                wide_button("replay", "Replay last match", 450),
+                wide_button("quit", "Quit", 536),
+                info_button(),
+            ]
+        if self._kind is Screen.BOT_SELECT:
+            return [
+                wide_button("easy", "Easy · Random", 190),
+                wide_button("medium", "Medium · Strategic", 252),
+                wide_button("hard", "Hard · Card Counter", 314),
+                wide_button("ai", "AI · LLM", 376),
+                wide_button("bot_back", "Back", 476),
+                info_button(),
             ]
         if self._kind is Screen.STATS:
             return [wide_button("menu", "Back to menu", 610)]
@@ -226,14 +241,20 @@ class BuraApp:
                 Button("menu", "Menu", pygame.Rect(420, 588, 120, 44)),
             ]
         if self._kind is Screen.HANDOFF:
-            return [wide_button("ready", f"I am {seat_name(self._pending)}", 420)]
+            return [
+                corner_menu_button(),
+                wide_button("ready", f"I am {seat_name(self._pending)}", 420),
+            ]
         if self._kind is Screen.PLAY:
-            return self._play_buttons()
+            return [corner_menu_button(), *self._play_buttons()]
         if self._kind is Screen.TRICK:
-            return [Button("continue", "Continue", pygame.Rect(700, 500, 190, 46))]
+            return [
+                corner_menu_button(),
+                Button("continue", "Continue", pygame.Rect(700, 500, 190, 46)),
+            ]
         if self._kind is Screen.HAND_RESULT:
             label: str = "See match result" if self._require_match().is_over else "Next hand"
-            return [wide_button("next", label, 460)]
+            return [corner_menu_button(), wide_button("next", label, 460)]
         return [
             wide_button("new_game", "Rematch", 360),
             wide_button("menu", "Main menu", 426),
@@ -284,10 +305,10 @@ class BuraApp:
             mode: OpponentMode = (
                 self._mode if self._kind is Screen.MATCH_RESULT else OpponentMode.LOCAL
             )
-            if mode is OpponentMode.EXTERNAL:
-                self._start_external_match()
-            else:
-                self._start_match(mode)
+            self._start_match(mode)
+        elif key == "bot_menu":
+            self._menu_message = ""
+            self._kind = Screen.BOT_SELECT
         elif key == "easy":
             self._start_match(OpponentMode.EASY)
         elif key == "medium":
@@ -296,8 +317,6 @@ class BuraApp:
             self._start_match(OpponentMode.HARD)
         elif key == "ai":
             self._start_match(OpponentMode.AI)
-        elif key == "external":
-            self._start_external_match()
         elif key == "stats":
             self._stats = self._stats_store.load()
             self._kind = Screen.STATS
@@ -312,7 +331,20 @@ class BuraApp:
                 )
         elif key == "quit":
             self._quit = True
+        elif key == "info":
+            self._show_rules = True
+        elif key == "rules_close":
+            self._show_rules = False
+        elif key == "bot_back":
+            self._menu_message = ""
+            self._kind = Screen.MENU
         elif key == "menu":
+            self._show_rules = False
+            self._viewer = None
+            self._selected.clear()
+            self._confirm_claim = False
+            self._bot_status = ""
+            self._hint_message = ""
             self._kind = Screen.MENU
         elif key == "ready":
             self._viewer = self._pending
@@ -351,31 +383,16 @@ class BuraApp:
         bot_rng.setstate(self._rng.getstate())
         return bot_rng
 
-    def _start_match(
-        self,
-        mode: OpponentMode = OpponentMode.LOCAL,
-        bot_override: Bot | None = None,
-    ) -> None:
+    def _start_match(self, mode: OpponentMode = OpponentMode.LOCAL) -> None:
         self._mode = mode
+        self._show_rules = False
         self._match = Match(Seat.ONE, rng=self._rng)
-        self._bot = bot_override if bot_override is not None else make_bot(mode, self._bot_rng())
+        self._bot = make_bot(mode, self._bot_rng())
         self._stats_recorded = False
         self._bot_status = ""
         self._menu_message = ""
         self._replay_record = ReplayRecord(mode.value)
         self._after_deal_start()
-
-    def _start_external_match(self) -> None:
-        spec: str = os.getenv("BURA_EXTERNAL_BOT", "").strip()
-        if not spec:
-            self._menu_message = "Set BURA_EXTERNAL_BOT=package.module:ClassName first."
-            return
-        try:
-            bot: Bot = load_external_bot(spec)
-        except ExternalBotError as exc:
-            self._menu_message = f"External bot error: {exc}"
-            return
-        self._start_match(OpponentMode.EXTERNAL, bot_override=bot)
 
     def _after_deal_start(self) -> None:
         deal: Deal = self._require_match().deal
@@ -383,6 +400,7 @@ class BuraApp:
         self._selected.clear()
         self._confirm_claim = False
         self._trick = None
+        self._trick_leader = None
         self._trick_winner = None
         self._hint_message = ""
         self._trick_history = []
@@ -465,6 +483,7 @@ class BuraApp:
             winner: Seat = deal.leader
             self._observe_trick(trick, winner)
             self._trick = trick
+            self._trick_leader = seat.other
             self._trick_winner = winner
             if self._bot is not None:
                 self._viewer = HUMAN_SEAT
@@ -503,6 +522,7 @@ class BuraApp:
     def _after_trick(self) -> None:
         deal: Deal = self._require_match().deal
         self._trick = None
+        self._trick_leader = None
         self._trick_winner = None
         self._bot_status = ""
         if deal.phase is Phase.FINISHED:
@@ -575,6 +595,8 @@ class BuraApp:
             self._draw_table()
         else:
             self._draw_plain()
+        if self._show_rules:
+            self._draw_rules_overlay()
         for button in self.buttons():
             button.draw(self._screen, self._fonts.label)
 
@@ -604,10 +626,8 @@ class BuraApp:
                 message = f"{message}  ·  {self._bot_status}"
         elif self._trick is not None:
             trick = self._trick
-            winner: Seat | None = self._trick_winner
-            message = f"{self._display_name(winner)} wins the trick." if winner is not None else "Trick finished."
             if self._bot_status:
-                message = f"{message}  ·  {self._bot_status}"
+                message = self._bot_status
         self._renderer.draw_table(
             view,
             scores=match_.scores,
@@ -616,6 +636,8 @@ class BuraApp:
             selected=self._selected,
             message=message,
             trick=trick,
+            trick_leader=self._trick_leader,
+            trick_winner=self._trick_winner,
             player_one_name=self._display_name(Seat.ONE),
             player_two_name=self._display_name(Seat.TWO),
         )
@@ -642,15 +664,26 @@ class BuraApp:
         pygame.draw.rect(screen, GOLD, panel, 3, border_radius=28)
 
         if self._kind is Screen.MENU:
-            self._text("BURA", (CENTER_X, 82), self._fonts.title)
+            self._text("BURA", (CENTER_X, 92), self._fonts.title)
             self._text(
-                "Local play, three algorithmic difficulties, LLM, and external bots",
-                (CENTER_X, 118),
+                "Choose how you want to play",
+                (CENTER_X, 136),
                 self._fonts.small,
                 MUTED,
             )
             if self._menu_message:
-                self._text(self._menu_message, (CENTER_X, 642), self._fonts.small, GOLD)
+                self._text(self._menu_message, (CENTER_X, 620), self._fonts.small, GOLD)
+        elif self._kind is Screen.BOT_SELECT:
+            self._text("CHOOSE OPPONENT", (CENTER_X, 88), self._fonts.title)
+            self._text(
+                "Pick a difficulty. AI uses the Groq LLM when available.",
+                (CENTER_X, 132),
+                self._fonts.small,
+                MUTED,
+            )
+            self._text("Advanced", (CENTER_X, 438), self._fonts.small, MUTED)
+            if self._menu_message:
+                self._text(self._menu_message, (CENTER_X, 610), self._fonts.small, GOLD)
         elif self._kind is Screen.STATS:
             self._draw_stats()
         elif self._kind is Screen.REPLAY:
@@ -669,6 +702,32 @@ class BuraApp:
         else:
             self._draw_match_result()
 
+
+    def _draw_rules_overlay(self) -> None:
+        """Draw the compact rules card opened by the circular info button."""
+
+        box: pygame.Rect = pygame.Rect(CENTER_X - 320, 104, 640, 474)
+        pygame.draw.rect(self._screen, FELT_DARK, box, border_radius=22)
+        pygame.draw.rect(self._screen, GOLD, box, 3, border_radius=22)
+        self._text("HOW TO PLAY", (CENTER_X, 146), self._fonts.title, GOLD)
+
+        lines: tuple[str, ...] = (
+            "Win tricks to collect card points.",
+            "Play 1–3 cards of one suit. The opponent plays the same number.",
+            "Higher cards of the same suit win; trump beats a non-trump.",
+            "Points: A = 11, 10 = 10, K = 4, Q = 3, J = 2.",
+            "Claim 31+ captured points to win the hand; a false claim loses it.",
+            "Three trumps in hand (Bura) wins the hand immediately.",
+            "First player to win 3 hands wins the match.",
+        )
+        for index, line in enumerate(lines):
+            self._text(
+                line,
+                (CENTER_X, 205 + index * 45),
+                self._fonts.small,
+                CREAM if index in (0, 6) else MUTED,
+            )
+
     def _draw_stats(self) -> None:
         stats = self._stats
         self._text("STATISTICS", (CENTER_X, 76), self._fonts.title)
@@ -685,7 +744,6 @@ class BuraApp:
             OpponentMode.MEDIUM,
             OpponentMode.HARD,
             OpponentMode.AI,
-            OpponentMode.EXTERNAL,
         )
         y: int = 208
         for mode in modes:

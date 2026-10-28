@@ -134,19 +134,25 @@ def draw_empty_slot(surface: pygame.Surface, rect: pygame.Rect) -> None:
 
 @dataclass
 class Button:
-    """A rectangular button that can be switched off."""
+    """A button that can be rectangular or circular and switched off."""
 
     key: str
     label: str
     rect: pygame.Rect
     enabled: bool = True
+    circular: bool = False
 
     def draw(self, surface: pygame.Surface, font: pygame.font.Font) -> None:
         """Draw the button."""
 
         fill: RGB = GOLD if self.enabled else FELT_DARK
         ink: RGB = INK if self.enabled else DISABLED
-        pygame.draw.rect(surface, fill, self.rect, border_radius=10)
+        if self.circular:
+            radius: int = min(self.rect.width, self.rect.height) // 2
+            pygame.draw.circle(surface, fill, self.rect.center, radius)
+            pygame.draw.circle(surface, CREAM, self.rect.center, radius, 2)
+        else:
+            pygame.draw.rect(surface, fill, self.rect, border_radius=10)
         text: pygame.Surface = font.render(self.label, True, ink)
         surface.blit(text, text.get_rect(center=self.rect.center))
 

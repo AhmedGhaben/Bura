@@ -14,7 +14,6 @@ class OpponentMode(str, Enum):
     MEDIUM = "medium"
     HARD = "hard"
     AI = "ai"
-    EXTERNAL = "external"
 
     @property
     def label(self) -> str:
@@ -26,7 +25,6 @@ class OpponentMode(str, Enum):
             OpponentMode.MEDIUM: "Medium · Strategic",
             OpponentMode.HARD: "Hard · Card Counter",
             OpponentMode.AI: "AI · LLM",
-            OpponentMode.EXTERNAL: "External bot",
         }[self]
 
 
@@ -43,4 +41,4 @@ def make_bot(mode: OpponentMode, rng: Random | None = None) -> Bot | None:
         return MonteCarloBot(rng, simulations=80)
     if mode is OpponentMode.AI:
         return LLMBot(fallback=HeuristicBot(rng))
-    raise ValueError("External bots are loaded from an import specification")
+    raise ValueError(f"Unsupported opponent mode: {mode.value}")

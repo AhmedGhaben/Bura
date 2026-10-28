@@ -57,6 +57,8 @@ class RenderTests(unittest.TestCase):
             target=3,
             deal_number=2,
             trick=trick,
+            trick_leader=Seat.TWO,
+            trick_winner=deal.leader,
         )
 
     def test_the_stock_runs_out_and_the_trump_card_is_gone(self) -> None:

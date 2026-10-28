@@ -1,4 +1,4 @@
-"""Drawing the Bura table from a player's view."""
+"""Drawing the Bura table from a player's point of view."""
 
 from collections.abc import Collection
 
@@ -15,6 +15,7 @@ from .widgets import (
     CARD_SIZE,
     CREAM,
     FELT,
+    FELT_DARK,
     FELT_LIGHT,
     GOLD,
     MUTED,
@@ -33,15 +34,16 @@ HAND_Y: int = 492
 RAISE: int = 18
 OPPONENT_Y: int = 128
 ROW_GAP: int = 12
-LEAD_Y: int = 252
-ANSWER_Y: int = 352
-ROWS_CENTER_X: int = 570
+OPPONENT_PLAY_Y: int = 252
+YOUR_PLAY_Y: int = 354
+PLAY_CENTER_X: int = 570
+PLAY_LABEL_X: int = 360
 
 
 def centered_row(
     count: int, size: tuple[int, int], center_x: int, y: int, gap: int
 ) -> list[pygame.Rect]:
-    """Return the rectangles of ``count`` cards laid out in a centred row."""
+    """Return rectangles for ``count`` cards laid out in a centred row."""
 
     width, height = size
     total: int = count * width + max(count - 1, 0) * gap
@@ -50,7 +52,7 @@ def centered_row(
 
 
 class TableRenderer:
-    """Draw the table for one player, and say where their cards are."""
+    """Draw the table for one player, keeping ownership visually obvious."""
 
     def __init__(self, screen: pygame.Surface, fonts: Fonts) -> None:
         """Remember the surface to draw on and the fonts to use."""
@@ -84,13 +86,16 @@ class TableRenderer:
         selected: Collection[Card] = (),
         message: str = "",
         trick: TrickResult | None = None,
+        trick_leader: Seat | None = None,
+        trick_winner: Seat | None = None,
         player_one_name: str | None = None,
         player_two_name: str | None = None,
     ) -> None:
         """Draw everything the player may see.
 
-        When ``trick`` is given, the table shows that finished trick instead
-        of the cards currently on the table.
+        Played cards are always oriented by ownership: the opponent's cards
+        stay on the opponent side of the table and the viewer's cards stay on
+        the viewer side. A completed trick highlights the winning side.
         """
 
         screen: pygame.Surface = self._screen
@@ -99,7 +104,11 @@ class TableRenderer:
         pygame.draw.rect(screen, FELT_LIGHT, panel, border_radius=28)
         pygame.draw.rect(screen, GOLD, panel, 3, border_radius=28)
 
-        self._text(f"BURA   Hand {deal_number}   First to {target}", (CENTER_X, 52), self._fonts.title)
+        self._text(
+            f"BURA   Hand {deal_number}   First to {target}",
+            (CENTER_X, 52),
+            self._fonts.title,
+        )
         one_name: str = player_one_name or seat_name(Seat.ONE)
         two_name: str = player_two_name or seat_name(Seat.TWO)
         self._text(
@@ -109,15 +118,23 @@ class TableRenderer:
             GOLD,
         )
 
-        self._draw_opponent(
-            view, two_name if view.seat is Seat.ONE else one_name
-        )
+        opponent_name: str = two_name if view.seat is Seat.ONE else one_name
+        self._draw_opponent(view, opponent_name)
         self._draw_stock_and_trump(view)
-        self._draw_piles(view)
-        self._draw_rows(view, trick)
+        self._draw_piles(view, opponent_name)
+        self._draw_played_cards(
+            view,
+            opponent_name,
+            trick=trick,
+            trick_leader=trick_leader,
+            trick_winner=trick_winner,
+        )
         self._draw_hand(view, selected)
-        if message:
-            self._text(message, (CENTER_X, 462), self._fonts.small, MUTED)
+
+        if trick is not None and trick_winner is not None:
+            self._draw_trick_result(view, trick_winner, opponent_name)
+        elif message:
+            self._text(message, (CENTER_X, 456), self._fonts.small, MUTED)
 
     def _draw_opponent(self, view: PlayerView, opponent_name: str) -> None:
         count: int = view.opponent_hand_size
@@ -143,45 +160,104 @@ class TableRenderer:
             draw_suit(self._screen, view.trump_card.suit, trump.center, 22, CREAM)
             self._text("Trump suit", (trump.centerx, trump.bottom + 18), self._fonts.small, GOLD)
 
-    def _draw_piles(self, view: PlayerView) -> None:
+    def _draw_piles(self, view: PlayerView, opponent_name: str) -> None:
         mine: int = view.own_captured_count
         theirs: int = view.opponent_captured_count
         self._text("Your tricks", (850, 282), self._fonts.small, MUTED)
         self._text(f"{mine} cards", (850, 306), self._fonts.small)
-        self._text(f"{seat_name(view.seat.other)}'s tricks", (850, 352), self._fonts.small, MUTED)
+        self._text(f"{opponent_name}'s tricks", (850, 352), self._fonts.small, MUTED)
         self._text(f"{theirs} cards", (850, 376), self._fonts.small)
 
-    def _draw_rows(self, view: PlayerView, trick: TrickResult | None) -> None:
-        lead: tuple[Card, ...]
-        answer: tuple[Card, ...]
-        if trick is not None:
-            lead, answer = trick.lead, trick.response
+    def _draw_played_cards(
+        self,
+        view: PlayerView,
+        opponent_name: str,
+        *,
+        trick: TrickResult | None,
+        trick_leader: Seat | None,
+        trick_winner: Seat | None,
+    ) -> None:
+        """Draw played cards on the side belonging to the player who played them."""
+
+        own_cards: tuple[Card, ...] = ()
+        opponent_cards: tuple[Card, ...] = ()
+        expected_own_cards: int = 0
+
+        if trick is None:
+            # While the viewer is responding, the current table lead was
+            # necessarily played by the opponent.
+            opponent_cards = view.table_lead
+            expected_own_cards = len(opponent_cards)
         else:
-            lead, answer = view.table_lead, ()
-        slots: int = len(answer) if trick is not None else len(lead)
+            leader: Seat = trick_leader if trick_leader is not None else view.seat.other
+            if leader is view.seat:
+                own_cards = trick.lead
+                opponent_cards = trick.response
+            else:
+                opponent_cards = trick.lead
+                own_cards = trick.response
 
-        self._text("Lead", (ROWS_CENTER_X - 190, LEAD_Y + 45), self._fonts.small, MUTED)
-        self._text("Answer", (ROWS_CENTER_X - 190, ANSWER_Y + 45), self._fonts.small, MUTED)
+        opponent_won: bool = trick_winner is view.seat.other
+        viewer_won: bool = trick_winner is view.seat
 
-        lead_rects: list[pygame.Rect] = centered_row(
-            len(lead), SMALL_CARD_SIZE, ROWS_CENTER_X, LEAD_Y, ROW_GAP
+        self._text(
+            f"{opponent_name.upper()} PLAYED",
+            (PLAY_LABEL_X, OPPONENT_PLAY_Y + SMALL_CARD_SIZE[1] // 2),
+            self._fonts.small,
+            GOLD if opponent_won else MUTED,
         )
-        for card, rect in zip(lead, lead_rects, strict=True):
-            draw_card_face(self._screen, rect, card, self._fonts)
-
-        answer_rects: list[pygame.Rect] = centered_row(
-            slots, SMALL_CARD_SIZE, ROWS_CENTER_X, ANSWER_Y, ROW_GAP
+        opponent_rects = centered_row(
+            len(opponent_cards), SMALL_CARD_SIZE, PLAY_CENTER_X, OPPONENT_PLAY_Y, ROW_GAP
         )
-        for index, rect in enumerate(answer_rects):
-            if index < len(answer):
-                draw_card_face(self._screen, rect, answer[index], self._fonts)
+        for card, rect in zip(opponent_cards, opponent_rects, strict=True):
+            draw_card_face(self._screen, rect, card, self._fonts, highlight=opponent_won)
+
+        own_label: str = "YOUR PLAY"
+        if trick is None and expected_own_cards:
+            noun: str = "card" if expected_own_cards == 1 else "cards"
+            own_label = f"YOUR PLAY · choose {expected_own_cards} {noun}"
+        self._text(
+            own_label,
+            (PLAY_LABEL_X, YOUR_PLAY_Y + SMALL_CARD_SIZE[1] // 2),
+            self._fonts.small,
+            GOLD if viewer_won else MUTED,
+        )
+
+        own_rects = centered_row(
+            len(own_cards) if own_cards else expected_own_cards,
+            SMALL_CARD_SIZE,
+            PLAY_CENTER_X,
+            YOUR_PLAY_Y,
+            ROW_GAP,
+        )
+        for index, rect in enumerate(own_rects):
+            if index < len(own_cards):
+                draw_card_face(
+                    self._screen,
+                    rect,
+                    own_cards[index],
+                    self._fonts,
+                    highlight=viewer_won,
+                )
             else:
                 draw_empty_slot(self._screen, rect)
 
+    def _draw_trick_result(
+        self, view: PlayerView, winner: Seat, opponent_name: str
+    ) -> None:
+        """Draw a large, explicit banner naming the trick winner."""
+
+        viewer_won: bool = winner is view.seat
+        text: str = "YOU WON THIS TRICK" if viewer_won else f"{opponent_name.upper()} WON THIS TRICK"
+        box: pygame.Rect = pygame.Rect(CENTER_X - 205, 442, 410, 38)
+        pygame.draw.rect(self._screen, FELT_DARK, box, border_radius=12)
+        pygame.draw.rect(self._screen, GOLD, box, 2, border_radius=12)
+        self._text(text, box.center, self._fonts.small, GOLD if viewer_won else CREAM)
+
     def _draw_hand(self, view: PlayerView, selected: Collection[Card]) -> None:
         cards: list[Card] = sort_hand(view.hand)
-        self._text(f"{seat_name(view.seat)}", (190, HAND_Y + 56), self._fonts.label, GOLD)
-        self._text("(you)", (190, HAND_Y + 82), self._fonts.small, MUTED)
+        self._text("YOUR CARDS", (190, HAND_Y + 56), self._fonts.label, GOLD)
+        self._text(f"{seat_name(view.seat)}", (190, HAND_Y + 82), self._fonts.small, MUTED)
         for card, rect in zip(cards, self.hand_rects(len(cards)), strict=True):
             raised: bool = card in selected
             if raised:
