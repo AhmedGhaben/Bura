@@ -6,7 +6,7 @@ import json
 import logging
 import os
 from collections.abc import Sequence
-from typing import Protocol
+from typing import Any, Protocol
 
 from bura.actions import Action
 from bura.dealing import Seat
@@ -56,9 +56,9 @@ class GroqDecisionClient:
 
         # Import lazily so the rest of the game does not require the optional
         # AI dependency and still works completely offline.
-        from groq import Groq  # type: ignore[import-not-found]
+        from groq import Groq
 
-        client = Groq(api_key=key)
+        client: Any = Groq(api_key=key)
         response = client.chat.completions.create(
             model=self.model,
             temperature=0.2,
