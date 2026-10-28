@@ -70,7 +70,7 @@ def corner_menu_button() -> Button:
 
 
 def info_button() -> Button:
-    """Return the circular rules/info button used by menu screens."""
+    """Return the circular rules/info button used by menus and game screens."""
 
     return Button("info", "i", pygame.Rect(866, 48, 42, 42), circular=True)
 
@@ -246,10 +246,11 @@ class BuraApp:
                 wide_button("ready", f"I am {seat_name(self._pending)}", 420),
             ]
         if self._kind is Screen.PLAY:
-            return [corner_menu_button(), *self._play_buttons()]
+            return [corner_menu_button(), info_button(), *self._play_buttons()]
         if self._kind is Screen.TRICK:
             return [
                 corner_menu_button(),
+                info_button(),
                 Button("continue", "Continue", pygame.Rect(700, 500, 190, 46)),
             ]
         if self._kind is Screen.HAND_RESULT:
@@ -704,28 +705,41 @@ class BuraApp:
 
 
     def _draw_rules_overlay(self) -> None:
-        """Draw the compact rules card opened by the circular info button."""
+        """Draw full menu rules or a shorter in-game quick-reference card."""
 
         box: pygame.Rect = pygame.Rect(CENTER_X - 320, 104, 640, 474)
         pygame.draw.rect(self._screen, FELT_DARK, box, border_radius=22)
         pygame.draw.rect(self._screen, GOLD, box, 3, border_radius=22)
-        self._text("HOW TO PLAY", (CENTER_X, 146), self._fonts.title, GOLD)
 
-        lines: tuple[str, ...] = (
-            "Win tricks to collect card points.",
-            "Play 1–3 cards of one suit. The opponent plays the same number.",
-            "Higher cards of the same suit win; trump beats a non-trump.",
-            "Points: A = 11, 10 = 10, K = 4, Q = 3, J = 2.",
-            "Claim 31+ captured points to win the hand; a false claim loses it.",
-            "Three trumps in hand (Bura) wins the hand immediately.",
-            "First player to win 3 hands wins the match.",
-        )
+        in_game: bool = self._kind in (Screen.PLAY, Screen.TRICK)
+        title: str = "QUICK RULES" if in_game else "HOW TO PLAY"
+        self._text(title, (CENTER_X, 146), self._fonts.title, GOLD)
+
+        if in_game:
+            lines: tuple[str, ...] = (
+                "Play 1–3 cards of one suit; reply with the same number of cards.",
+                "Higher card of the same suit wins; trump beats a non-trump.",
+                "Points: A = 11, 10 = 10, K = 4, Q = 3, J = 2.",
+                "Claim at 31+ captured points. A false claim loses the hand.",
+                "Three trumps in hand (Bura) wins the hand immediately.",
+            )
+        else:
+            lines = (
+                "Win tricks to collect card points.",
+                "Play 1–3 cards of one suit. The opponent plays the same number.",
+                "Higher cards of the same suit win; trump beats a non-trump.",
+                "Points: A = 11, 10 = 10, K = 4, Q = 3, J = 2.",
+                "Claim 31+ captured points to win the hand; a false claim loses it.",
+                "Three trumps in hand (Bura) wins the hand immediately.",
+                "First player to win 3 hands wins the match.",
+            )
+
         for index, line in enumerate(lines):
             self._text(
                 line,
                 (CENTER_X, 205 + index * 45),
                 self._fonts.small,
-                CREAM if index in (0, 6) else MUTED,
+                CREAM if index == 0 or (not in_game and index == len(lines) - 1) else MUTED,
             )
 
     def _draw_stats(self) -> None:

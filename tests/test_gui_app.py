@@ -179,6 +179,7 @@ class AppFlowTests(unittest.TestCase):
         play_one_action(app, Random(0))
 
         self.assertIs(app.kind, Screen.TRICK)
+        self.assertIn("info", {button.key for button in app.buttons()})
         app.draw()
         press(app, "continue")
         self.assertIn(app.kind, (Screen.PLAY, Screen.HANDOFF, Screen.HAND_RESULT))
@@ -191,16 +192,30 @@ class AppFlowTests(unittest.TestCase):
         self.assertIs(app.kind, Screen.MENU)
         self.assertIsNone(app.viewer)
 
+    def test_gameplay_info_button_opens_quick_rules_and_returns_to_play(self) -> None:
+        app: BuraApp = start_match(4)
+        press(app, "ready")
+        self.assertIs(app.kind, Screen.PLAY)
+        self.assertIn("info", {button.key for button in app.buttons()})
+
+        press(app, "info")
+        self.assertEqual({button.key for button in app.buttons()}, {"rules_close"})
+        app.draw()
+        press(app, "rules_close")
+
+        self.assertIs(app.kind, Screen.PLAY)
+        self.assertIn("info", {button.key for button in app.buttons()})
+
     def test_claiming_asks_first_and_can_be_cancelled(self) -> None:
         app: BuraApp = start_match(3)
         press(app, "ready")
 
         press(app, "claim")
         app.draw()
-        self.assertEqual({b.key for b in app.buttons()}, {"menu", "claim_yes", "claim_no"})
+        self.assertEqual({b.key for b in app.buttons()}, {"menu", "info", "claim_yes", "claim_no"})
         press(app, "claim_no")
         self.assertIs(app.kind, Screen.PLAY)
-        self.assertEqual({b.key for b in app.buttons()}, {"menu", "play", "claim", "hint"})
+        self.assertEqual({b.key for b in app.buttons()}, {"menu", "info", "play", "claim", "hint"})
 
     def test_a_false_claim_ends_the_hand_and_scores(self) -> None:
         app: BuraApp = start_match(3)
