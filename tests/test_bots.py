@@ -229,15 +229,26 @@ class GroqClientTests(unittest.TestCase):
             def create(self, **kwargs: object) -> object:
                 captured.update(kwargs)
                 message = SimpleNamespace(content='{"move_id": 1}')
-                return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+                return SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")])
 
         class FakeGroq:
-            def __init__(self, api_key: str) -> None:
+            def __init__(self, api_key: str, **kwargs: object) -> None:
                 captured["api_key"] = api_key
                 self.chat = SimpleNamespace(completions=FakeCompletions())
 
+            def __enter__(self) -> "FakeGroq":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                pass
+
         module = types.ModuleType("groq")
-        module.Groq = FakeGroq
+        module.__dict__.update(
+            Groq=FakeGroq,
+            APIConnectionError=ConnectionError,
+            APIStatusError=type("FakeStatusError", (Exception,), {}),
+            omit=object(),
+        )
         sys.modules["groq"] = module
 
         client = GroqDecisionClient(api_key="test-key")

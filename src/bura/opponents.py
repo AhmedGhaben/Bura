@@ -14,6 +14,7 @@ class OpponentMode(str, Enum):
     MEDIUM = "medium"
     HARD = "hard"
     AI = "ai"
+    EXTERNAL = "external"
 
     @property
     def label(self) -> str:
@@ -25,6 +26,7 @@ class OpponentMode(str, Enum):
             OpponentMode.MEDIUM: "Medium · Strategic",
             OpponentMode.HARD: "Hard · Card Counter",
             OpponentMode.AI: "AI · LLM",
+            OpponentMode.EXTERNAL: "External bot",
         }[self]
 
 

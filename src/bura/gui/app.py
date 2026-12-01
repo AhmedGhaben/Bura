@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import logging
+import os
+from concurrent.futures import Future
 from enum import Enum
 from pathlib import Path
 from random import Random
+from threading import Thread
 
 import pygame
 
 from bura.actions import Action, Claim, Lead, Respond
-from bura.bots import Bot, LLMBot, MonteCarloBot, action_label
+from bura.bots import Bot, ExternalBotError, LLMBot, MonteCarloBot, action_label, load_external_bot
 from bura.cards import Card
 from bura.dealing import Seat
 from bura.game import Deal, Phase
@@ -50,6 +53,7 @@ class Screen(Enum):
     BOT_SELECT = "bot select"
     HANDOFF = "handoff"
     PLAY = "play"
+    AI_THINKING = "AI thinking"
     TRICK = "trick"
     HAND_RESULT = "hand result"
     MATCH_RESULT = "match result"
@@ -76,7 +80,7 @@ def info_button() -> Button:
 
 
 class BuraApp:
-    """Graphical Bura with local PvP and four computer-opponent modes.
+    """Graphical Bura with local PvP, built-in bots and trusted external bots.
 
     Every rule remains inside the engine. Bots receive ``PlayerView`` plus
     actions returned by ``Deal.legal_actions`` and therefore cannot inspect
@@ -114,6 +118,7 @@ class BuraApp:
 
         self._mode: OpponentMode = OpponentMode.LOCAL
         self._bot: Bot | None = None
+        self._ai_request: tuple[Deal, Future[Action]] | None = None
         self._bot_status: str = ""
         self._hint_message: str = ""
         self._trick_history: list[tuple[TrickResult, Seat]] = []
@@ -189,18 +194,53 @@ class BuraApp:
     def run(self) -> None:
         """Keep the window open until it is closed, or Escape is pressed."""
 
-        while not self._quit:
-            for event in pygame.event.get():
-                if event.type == pygame.QUIT:
-                    self._quit = True
-                elif event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
-                    self._quit = True
-                elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
-                    self.click(event.pos)
-            self.draw()
-            pygame.display.flip()
-            self._clock.tick(60)
-        pygame.quit()
+        try:
+            while not self._quit:
+                for event in pygame.event.get():
+                    if event.type == pygame.QUIT or (
+                        event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE
+                    ):
+                        self._quit = True
+                    elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                        self.click(event.pos)
+                    if self._quit:
+                        break
+                if self._quit:
+                    break
+                self.update()
+                self.draw()
+                pygame.display.flip()
+                self._clock.tick(60)
+        finally:
+            self._ai_request = None
+            pygame.quit()
+
+    def update(self) -> None:
+        """Poll the AI worker and apply a current decision on the GUI thread."""
+        if self._quit:
+            return
+        if self._ai_request is not None:
+            deal, result = self._ai_request
+            if not result.done():
+                return
+            self._ai_request = None
+            if (
+                self._kind is Screen.AI_THINKING
+                and self._match is not None
+                and self._match.deal is deal
+                and deal.to_act is BOT_SEAT
+                and isinstance(self._bot, LLMBot)
+            ):
+                try:
+                    action = result.result()
+                except Exception:
+                    self._opponent_error("AI could not finish its turn.")
+                else:
+                    self._bot_status = self._bot.last_status
+                    self._apply_bot_action(action)
+                return
+        if self._kind is Screen.AI_THINKING:
+            self._bot_take_turn()
 
     # --- buttons and clicks ---------------------------------------------
 
@@ -224,7 +264,8 @@ class BuraApp:
                 wide_button("medium", "Medium · Strategic", 252),
                 wide_button("hard", "Hard · Card Counter", 314),
                 wide_button("ai", "AI · LLM", 376),
-                wide_button("bot_back", "Back", 476),
+                wide_button("external", "External bot", 438),
+                wide_button("bot_back", "Back", 522),
                 info_button(),
             ]
         if self._kind is Screen.STATS:
@@ -247,6 +288,8 @@ class BuraApp:
             ]
         if self._kind is Screen.PLAY:
             return [corner_menu_button(), info_button(), *self._play_buttons()]
+        if self._kind is Screen.AI_THINKING:
+            return [corner_menu_button(), info_button()]
         if self._kind is Screen.TRICK:
             return [
                 corner_menu_button(),
@@ -306,7 +349,10 @@ class BuraApp:
             mode: OpponentMode = (
                 self._mode if self._kind is Screen.MATCH_RESULT else OpponentMode.LOCAL
             )
-            self._start_match(mode)
+            if mode is OpponentMode.EXTERNAL:
+                self._start_external_match()
+            else:
+                self._start_match(mode)
         elif key == "bot_menu":
             self._menu_message = ""
             self._kind = Screen.BOT_SELECT
@@ -318,6 +364,8 @@ class BuraApp:
             self._start_match(OpponentMode.HARD)
         elif key == "ai":
             self._start_match(OpponentMode.AI)
+        elif key == "external":
+            self._start_external_match()
         elif key == "stats":
             self._stats = self._stats_store.load()
             self._kind = Screen.STATS
@@ -384,11 +432,31 @@ class BuraApp:
         bot_rng.setstate(self._rng.getstate())
         return bot_rng
 
-    def _start_match(self, mode: OpponentMode = OpponentMode.LOCAL) -> None:
+    def _start_external_match(self) -> None:
+        spec = os.environ.get("BURA_EXTERNAL_BOT", "").strip()
+        try:
+            if not spec:
+                raise ExternalBotError("Set BURA_EXTERNAL_BOT=package.module:ClassName first.")
+            bot = load_external_bot(spec)
+        except ExternalBotError as exc:
+            self._opponent_error(str(exc))
+            return
+        self._start_match(OpponentMode.EXTERNAL, bot=bot)
+
+    def _opponent_error(self, message: str) -> None:
+        logger.warning("%s", message)
+        self._match = None
+        self._bot = None
+        self._viewer = None
+        self._show_rules = False
+        self._kind = Screen.BOT_SELECT
+        self._menu_message = message
+
+    def _start_match(self, mode: OpponentMode = OpponentMode.LOCAL, *, bot: Bot | None = None) -> None:
         self._mode = mode
         self._show_rules = False
         self._match = Match(Seat.ONE, rng=self._rng)
-        self._bot = make_bot(mode, self._bot_rng())
+        self._bot = bot if bot is not None else make_bot(mode, self._bot_rng())
         self._stats_recorded = False
         self._bot_status = ""
         self._menu_message = ""
@@ -412,7 +480,13 @@ class BuraApp:
             )
 
         if self._bot is not None:
-            self._bot.on_deal_started(view_for(deal, BOT_SEAT))
+            try:
+                self._bot.on_deal_started(view_for(deal, BOT_SEAT))
+            except Exception:
+                if self._mode is not OpponentMode.EXTERNAL:
+                    raise
+                self._opponent_error("External bot could not start the hand.")
+                return
 
         if deal.phase is Phase.FINISHED:
             self._kind = Screen.HAND_RESULT
@@ -482,7 +556,15 @@ class BuraApp:
         if isinstance(action, Respond):
             assert trick is not None
             winner: Seat = deal.leader
-            self._observe_trick(trick, winner)
+            self._trick_history.append((trick, winner))
+            if self._bot is not None:
+                try:
+                    self._bot.on_trick_finished(trick, winner)
+                except Exception:
+                    if self._mode is not OpponentMode.EXTERNAL:
+                        raise
+                    self._opponent_error("External bot could not process the completed trick.")
+                    return
             self._trick = trick
             self._trick_leader = seat.other
             self._trick_winner = winner
@@ -508,17 +590,58 @@ class BuraApp:
             return
 
         view: PlayerView = view_for(deal, BOT_SEAT)
-        actions: list[Action] = deal.legal_actions(BOT_SEAT)
-        action: Action = bot.choose_action(view, actions)
-        if action not in actions:
-            raise RuntimeError("Bot returned an action the engine did not offer")
-        self._bot_status = bot.last_status if isinstance(bot, LLMBot) else ""
-        self._act_for(BOT_SEAT, action)
+        actions = deal.legal_actions(BOT_SEAT)
+        if isinstance(bot, LLMBot):
+            self._viewer = HUMAN_SEAT
+            self._kind = Screen.AI_THINKING
+            self._bot_status = "AI thinking..."
+            if self._ai_request is None:
+                self._start_ai_request(bot, deal, view, tuple(actions))
+            return
+        try:
+            action = bot.choose_action(view, actions)
+        except Exception:
+            if self._mode is not OpponentMode.EXTERNAL:
+                raise
+            self._opponent_error("External bot could not choose a move.")
+            return
+        self._apply_bot_action(action)
 
-    def _observe_trick(self, trick: TrickResult, winner: Seat) -> None:
-        self._trick_history.append((trick, winner))
-        if self._bot is not None:
-            self._bot.on_trick_finished(trick, winner)
+    def _start_ai_request(
+        self, bot: LLMBot, deal: Deal, view: PlayerView, actions: tuple[Action, ...],
+    ) -> None:
+        result: Future[Action] = Future()
+
+        def choose() -> None:
+            try:
+                result.set_result(bot.choose_action(view, actions))
+            except Exception as exc:
+                result.set_exception(exc)
+
+        # A request can finish after the window closes. It owns no Pygame state.
+        worker = Thread(target=choose, name="bura-ai", daemon=True)
+        try:
+            worker.start()
+        except RuntimeError:
+            self._opponent_error("Could not start the AI worker.")
+        else:
+            self._ai_request = deal, result
+
+    def _apply_bot_action(self, action: Action) -> None:
+        legal_action = next(
+            (move for move in self._require_match().deal.legal_actions(BOT_SEAT)
+             if type(move) is type(action) and move == action),
+            None,
+        )
+        if legal_action is None:
+            if self._mode is OpponentMode.EXTERNAL:
+                self._opponent_error("External bot returned an illegal move.")
+                return
+            if self._mode is OpponentMode.AI:
+                self._opponent_error("AI returned an illegal move.")
+                return
+            raise RuntimeError("Bot returned an action the engine did not offer")
+        self._act_for(BOT_SEAT, legal_action)
 
     def _after_trick(self) -> None:
         deal: Deal = self._require_match().deal
@@ -592,7 +715,7 @@ class BuraApp:
     def draw(self) -> None:
         """Draw the current screen."""
 
-        if self._kind in (Screen.PLAY, Screen.TRICK):
+        if self._kind in (Screen.PLAY, Screen.TRICK, Screen.AI_THINKING):
             self._draw_table()
         else:
             self._draw_plain()
@@ -621,7 +744,9 @@ class BuraApp:
         view: PlayerView = self._current_view()
         message: str = ""
         trick: TrickResult | None = None
-        if self._kind is Screen.PLAY:
+        if self._kind is Screen.AI_THINKING:
+            message = self._bot_status
+        elif self._kind is Screen.PLAY:
             message = self._hint_message or selection_hint(view)
             if self._bot_status:
                 message = f"{message}  ·  {self._bot_status}"
@@ -682,7 +807,6 @@ class BuraApp:
                 self._fonts.small,
                 MUTED,
             )
-            self._text("Advanced", (CENTER_X, 438), self._fonts.small, MUTED)
             if self._menu_message:
                 self._text(self._menu_message, (CENTER_X, 610), self._fonts.small, GOLD)
         elif self._kind is Screen.STATS:
@@ -711,7 +835,7 @@ class BuraApp:
         pygame.draw.rect(self._screen, FELT_DARK, box, border_radius=22)
         pygame.draw.rect(self._screen, GOLD, box, 3, border_radius=22)
 
-        in_game: bool = self._kind in (Screen.PLAY, Screen.TRICK)
+        in_game: bool = self._kind in (Screen.PLAY, Screen.TRICK, Screen.AI_THINKING)
         title: str = "QUICK RULES" if in_game else "HOW TO PLAY"
         self._text(title, (CENTER_X, 146), self._fonts.title, GOLD)
 
@@ -758,6 +882,7 @@ class BuraApp:
             OpponentMode.MEDIUM,
             OpponentMode.HARD,
             OpponentMode.AI,
+            OpponentMode.EXTERNAL,
         )
         y: int = 208
         for mode in modes:

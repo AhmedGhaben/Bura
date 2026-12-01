@@ -1,18 +1,25 @@
 """Playing the whole application by clicking, without a visible window."""
 
 import os
+import sys
 import tempfile
 import unittest
+from collections.abc import Sequence
 from pathlib import Path
 from random import Random
+from threading import Event, get_ident
+from time import monotonic, sleep
+from types import ModuleType, SimpleNamespace
 from unittest import mock
 
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 
 import pygame  # noqa: E402
+import pytest  # noqa: E402
 
 from bura.actions import Action, Lead, Respond  # noqa: E402
+from bura.bots import LLMBot  # noqa: E402
 from bura.cards import Card  # noqa: E402
 from bura.dealing import Seat  # noqa: E402
 from bura.game import Deal, Phase  # noqa: E402
@@ -22,6 +29,7 @@ from bura.opponents import OpponentMode  # noqa: E402
 from bura.presentation import sort_hand  # noqa: E402
 from bura.replay import ReplayRecord, ReplayStore  # noqa: E402
 from bura.stats import GameStats, StatsStore  # noqa: E402
+from bura.view import PlayerView  # noqa: E402
 
 
 def press(app: BuraApp, key: str) -> None:
@@ -38,6 +46,15 @@ def click_card(app: BuraApp, card: Card) -> None:
     cards: list[Card] = sort_hand(app.match.deal.hand(seat))
     rect: pygame.Rect = app.renderer.hand_rects(len(cards))[cards.index(card)]
     app.click(rect.center)
+
+
+def poll_ai(app: BuraApp) -> None:
+    """Pump GUI updates until the pending AI turn is applied."""
+    deadline = monotonic() + 5
+    while app.kind is Screen.AI_THINKING and monotonic() < deadline:
+        app.update()
+        sleep(0.001)
+    assert app.kind is not Screen.AI_THINKING, "AI turn did not finish"
 
 
 def start_match(seed: int) -> BuraApp:
@@ -276,6 +293,7 @@ class AppFlowTests(unittest.TestCase):
                 app = BuraApp(Random(seed))
                 press(app, "bot_menu")
                 press(app, "ai")
+                poll_ai(app)
                 if app.kind is Screen.PLAY:
                     self.assertIs(app.opponent_mode, OpponentMode.AI)
                     self.assertIn("fallback", app.bot_status.lower())
@@ -318,6 +336,198 @@ class AppFlowTests(unittest.TestCase):
         for rect in app.renderer.hand_rects(3):
             app.click(rect.center)
         self.assertEqual(app.selected, frozenset())
+
+
+def test_external_bot_can_be_selected_from_the_bot_menu(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(".")
+    monkeypatch.setenv("BURA_EXTERNAL_BOT", "examples.external_bot:ExampleExternalBot")
+    app = BuraApp(Random(5))
+
+    press(app, "bot_menu")
+    press(app, "external")
+
+    assert app.opponent_mode is OpponentMode.EXTERNAL
+    assert app.kind is Screen.PLAY
+    assert app.match is not None and app.match.deal.table_lead
+    assert app.viewer is Seat.ONE
+    app.draw()
+
+
+@pytest.mark.parametrize(
+    ("spec", "error"),
+    [("", "Set BURA_EXTERNAL_BOT"), ("missing_external_module:Example", "Could not import")],
+)
+def test_external_configuration_error_is_shown(
+    monkeypatch: pytest.MonkeyPatch, spec: str, error: str
+) -> None:
+    monkeypatch.setenv("BURA_EXTERNAL_BOT", spec)
+    app = BuraApp(Random(5))
+    press(app, "bot_menu")
+    press(app, "external")
+
+    assert app.kind is Screen.BOT_SELECT
+    assert app.match is None
+    with mock.patch.object(app, "_text") as text:
+        app.draw()
+    assert any(error in call.args[0] for call in text.call_args_list)
+
+
+def test_illegal_external_action_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    class IllegalBot:
+        name = "Illegal bot"
+
+        def on_deal_started(self, view: PlayerView) -> None:
+            pass
+
+        def on_trick_finished(self, trick: object, winner: Seat) -> None:
+            pass
+
+        def choose_action(self, view: PlayerView, legal_actions: Sequence[Action]) -> Action:
+            return Lead(())
+
+    module = ModuleType("test_illegal_bot")
+    module.__dict__["IllegalBot"] = IllegalBot
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    monkeypatch.setenv("BURA_EXTERNAL_BOT", "test_illegal_bot:IllegalBot")
+    app = BuraApp(Random(5))
+    press(app, "bot_menu")
+    with mock.patch.object(Match, "apply", side_effect=AssertionError("illegal action applied")):
+        press(app, "external")
+
+    assert app.kind is Screen.BOT_SELECT
+    with mock.patch.object(app, "_text") as text:
+        app.draw()
+    assert any("illegal move" in call.args[0] for call in text.call_args_list)
+
+
+def test_delayed_ai_runs_off_thread_and_applies_on_gui_thread() -> None:
+    started, release = Event(), Event()
+    gui_thread = get_ident()
+    decision_threads: list[int] = []
+
+    def choose_move(prompt: str, move_count: int) -> int:
+        decision_threads.append(get_ident())
+        started.set()
+        assert release.wait(5)
+        return 0
+
+    bot = LLMBot(client=SimpleNamespace(choose_move=choose_move))
+    app = BuraApp(Random(5))
+    press(app, "bot_menu")
+    try:
+        with mock.patch("bura.gui.app.make_bot", return_value=bot):
+            press(app, "ai")
+        assert started.wait(5)
+        assert app.bot_status == "AI thinking..."
+        assert app.match is not None and app.match.deal.table_lead == ()
+        for _ in range(3):
+            app.update()
+            app.draw()
+        press(app, "info")
+        press(app, "rules_close")
+        assert {button.key for button in app.buttons()} == {"menu", "info"}
+        assert len(decision_threads) == 1 and decision_threads[0] != gui_thread
+
+        apply = app.match.apply
+
+        def apply_on_gui(seat: Seat, action: Action) -> object:
+            assert get_ident() == gui_thread
+            return apply(seat, action)
+
+        with mock.patch.object(app.match, "apply", side_effect=apply_on_gui) as apply_mock:
+            release.set()
+            poll_ai(app)
+        apply_mock.assert_called_once()
+        assert app.bot_status == "Groq LLM chose the move"
+    finally:
+        release.set()
+
+
+@pytest.mark.parametrize("exit_game", ["menu", "restart", "quit"])
+def test_late_ai_action_is_discarded(exit_game: str) -> None:
+    release = Event()
+    client = mock.Mock()
+    client.choose_move.side_effect = lambda *_: 0 if release.wait(5) else 1
+    app = BuraApp(Random(5))
+    press(app, "bot_menu")
+    try:
+        with mock.patch("bura.gui.app.make_bot", return_value=LLMBot(client=client)):
+            press(app, "ai")
+        assert app._ai_request is not None
+        _, pending = app._ai_request
+        assert app.match is not None
+        old_match = app.match
+        with mock.patch.object(old_match, "apply", wraps=old_match.apply) as apply:
+            if exit_game == "quit":
+                pygame.event.post(pygame.event.Event(pygame.QUIT))
+                app.run()
+            else:
+                press(app, "menu")
+                if exit_game == "restart":
+                    next_client = mock.Mock()
+                    next_client.choose_move.return_value = 0
+                    press(app, "bot_menu")
+                    with mock.patch("bura.gui.app.make_bot", return_value=LLMBot(client=next_client)):
+                        press(app, "ai")
+                    assert app.kind is Screen.AI_THINKING
+                    app.update()
+                    next_client.choose_move.assert_not_called()
+            release.set()
+            pending.result(timeout=5)
+            app.update()
+        apply.assert_not_called()
+        assert old_match.deal.table_lead == ()
+        if exit_game == "restart":
+            assert app.match is not old_match
+            assert app.match is not None and app.match.deal.table_lead == ()
+            poll_ai(app)
+            next_client.choose_move.assert_called_once()
+            assert app.match.deal.table_lead
+        elif exit_game == "menu":
+            assert app.kind is Screen.MENU
+        else:
+            assert app.wants_quit
+    finally:
+        release.set()
+
+
+def test_groq_timeout_falls_back_in_gui(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeGroqTimeout(ConnectionError):
+        pass
+
+    create = mock.Mock(side_effect=FakeGroqTimeout("synthetic timeout"))
+    sdk = mock.MagicMock()
+    sdk.__enter__.return_value = SimpleNamespace(
+        chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+    )
+    groq = mock.Mock(return_value=sdk)
+    monkeypatch.setitem(sys.modules, "groq", SimpleNamespace(
+        Groq=groq, APIConnectionError=ConnectionError,
+        APIStatusError=type("FakeStatusError", (Exception,), {}), omit=object(),
+    ))
+    monkeypatch.setenv("GROQ_API_KEY", "mock-key")
+    app = BuraApp(Random(5))
+    press(app, "bot_menu")
+    press(app, "ai")
+    poll_ai(app)
+
+    groq.assert_called_once_with(api_key="mock-key", max_retries=0, timeout=15.0)
+    create.assert_called_once()
+    assert app.kind is Screen.PLAY
+    assert app.bot_status == "AI fallback: Strategic"
+
+
+def test_unexpected_ai_worker_error_returns_to_opponent_menu() -> None:
+    app = BuraApp(Random(5))
+    press(app, "bot_menu")
+    with mock.patch.object(LLMBot, "choose_action", side_effect=RuntimeError("worker failed")):
+        press(app, "ai")
+        poll_ai(app)
+
+    assert app.kind is Screen.BOT_SELECT
+    with mock.patch.object(app, "_text") as text:
+        app.draw()
+    assert any("AI could not finish" in call.args[0] for call in text.call_args_list)
 
 
 if __name__ == "__main__":

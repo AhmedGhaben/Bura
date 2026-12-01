@@ -1,0 +1,7 @@
+opponent,target,start_seed,planned_matches,model,response_format,seed,llm_seat,winner,llm_hands_won,opponent_hands_won,deals,llm_moves,fallback_moves,error_categories,http_errors,aborted
+hard,3,42,6,openai/gpt-oss-20b,text,42,1,hard,2,3,5,22,0,{},{},False
+hard,3,42,6,openai/gpt-oss-20b,text,42,2,llm,3,1,4,19,0,{},"{""429"": 14}",False
+hard,3,42,6,openai/gpt-oss-20b,text,43,1,hard,0,3,3,17,1,"{""completion_truncated"": 1}","{""429"": 19}",False
+hard,3,42,6,openai/gpt-oss-20b,text,43,2,hard,0,3,3,14,0,{},"{""429"": 10}",False
+hard,3,42,6,openai/gpt-oss-20b,text,44,1,hard,0,3,3,14,1,"{""completion_truncated"": 1}","{""429"": 17}",False
+hard,3,42,6,openai/gpt-oss-20b,text,44,2,,0,2,3,10,3,"{""http_429"": 3}","{""429"": 10}",True
